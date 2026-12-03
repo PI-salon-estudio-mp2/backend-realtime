@@ -1,7 +1,6 @@
 import type { Server, Socket } from "socket.io";
 import type { SalaGuardada } from "../repositories/rooms.repository";
 import type {
-  Ack,
   DatosSocket,
   ErrorSocket,
   EventosCliente,
@@ -12,6 +11,8 @@ import type {
   SalaUnida,
   UsuarioSocket,
 } from "./eventos";
+import { cerrarLlamada, esCanalDeLlamada, salirDeLlamada } from "./llamada.handlers";
+import { normalizarId, responderCon } from "./utilidades";
 
 /**
  * Lo que los eventos necesitan de Firestore. En producción es repositories/rooms.repository;
@@ -27,10 +28,8 @@ export interface RepositorioSalas {
 }
 
 export type ServidorApp = Server<EventosCliente, EventosServidor, EventosInternos, DatosSocket>;
-type SocketApp = Socket<EventosCliente, EventosServidor, EventosInternos, DatosSocket>;
+export type SocketApp = Socket<EventosCliente, EventosServidor, EventosInternos, DatosSocket>;
 
-/** Mismas reglas del ID que backend-api: 8 caracteres, mayúsculas y números sin 0, O, 1, I, L. */
-const ID_SALA_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
 export const MAX_MENSAJE = 1000;
 /** Mensajes por página del historial (al entrar y en cada history:before). */
 export const LIMITE_PAGINA = 50;
@@ -48,19 +47,12 @@ const ERRORES = {
   servidor: { code: "SERVER_UNAVAILABLE", message: "No se pudo conectar con la base de datos. Inténtalo de nuevo." },
 } satisfies Record<string, ErrorSocket>;
 
-function normalizarId(valor: unknown): string | null {
-  const id = typeof valor === "string" ? valor.trim().toUpperCase() : "";
-  return ID_SALA_REGEX.test(id) ? id : null;
-}
-
-/** Si el cliente no mandó callback, se responde a la nada (sin romper el servidor). */
-function responderCon<T>(ack: unknown): Ack<T> {
-  return typeof ack === "function" ? (ack as Ack<T>) : () => undefined;
-}
-
-/** Salas de Socket.IO en las que está el socket (sin contar su sala privada, que es su id). */
+/**
+ * Salas de Socket.IO en las que está el socket (sin contar su sala privada, que es su id ni los
+ * canales de llamada `llamada:<ID>` de TS-03, que no son salas de chat).
+ */
 function salasDe(socket: SocketApp): string[] {
-  return [...socket.rooms].filter((sala) => sala !== socket.id);
+  return [...socket.rooms].filter((sala) => sala !== socket.id && !esCanalDeLlamada(sala));
 }
 
 /** Usuarios conectados ahora en la sala (uno por uid, aunque tenga varias pestañas). */
@@ -78,10 +70,12 @@ export async function anunciarPresencia(io: ServidorApp, salaId: string) {
 /**
  * US-07 · Avisa a todos los conectados que la sala ya no existe y los saca de ella.
  * Lo usan room:closed (aviso del anfitrión) y message:send (si alguien escribe en una sala borrada).
+ * TS-03 · También cierra su llamada: los que estaban en ella reciben rtc:peer-left de los demás.
  */
-function cerrarSala(io: ServidorApp, salaId: string) {
+async function cerrarSala(io: ServidorApp, salaId: string) {
   io.to(salaId).emit("room:deleted", { salaId });
   io.in(salaId).socketsLeave(salaId);
+  await cerrarLlamada(io, salaId);
 }
 
 /** Fecha ISO válida (la del mensaje más viejo en pantalla), o null. */
@@ -115,6 +109,7 @@ export function registrarEventosDeSala(io: ServidorApp, socket: SocketApp, repo:
       for (const anterior of salasDe(socket)) {
         if (anterior === id) continue;
         await socket.leave(anterior);
+        salirDeLlamada(socket, anterior); // TS-03 · al cambiar de sala se sale de su llamada
         await anunciarPresencia(io, anterior);
       }
 
@@ -144,6 +139,7 @@ export function registrarEventosDeSala(io: ServidorApp, socket: SocketApp, repo:
     const id = normalizarId(datos?.roomId);
     if (!id || !socket.rooms.has(id)) return responder({ ok: false, error: ERRORES.fueraDeSala });
     await socket.leave(id);
+    salirDeLlamada(socket, id); // TS-03 · salir de la sala también cierra su llamada
     await anunciarPresencia(io, id);
     return responder({ ok: true, data: { salaId: id } });
   });
@@ -171,7 +167,7 @@ export function registrarEventosDeSala(io: ServidorApp, socket: SocketApp, repo:
       }
       if (!sala) {
         // La sala se borró y nadie avisó con room:closed: se avisa ahora a todos los que siguen dentro.
-        cerrarSala(io, id);
+        await cerrarSala(io, id);
         return responder({ ok: false, error: ERRORES.salaNoExiste });
       }
       const mensaje = await repo.guardarMensaje(id, usuario.uid, usuario.username, texto);
@@ -217,7 +213,7 @@ export function registrarEventosDeSala(io: ServidorApp, socket: SocketApp, repo:
 
     try {
       if (await repo.buscarSala(id)) return responder({ ok: false, error: ERRORES.salaSigueExistiendo });
-      cerrarSala(io, id);
+      await cerrarSala(io, id);
       return responder({ ok: true, data: { salaId: id } });
     } catch (error) {
       console.error(`Error al cerrar la sala ${id}:`, error);
