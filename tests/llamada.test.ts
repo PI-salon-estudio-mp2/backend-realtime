@@ -11,6 +11,9 @@ import { MAX_SENAL_BYTES, registrarEventosDeLlamada } from "../src/socket/llamad
 import { registrarEventosDeSala, ServidorApp } from "../src/socket/salas.handlers";
 import { IoFalso, RepositorioFalso, SocketFalso } from "./fakes";
 
+// El socket falso solo tipa `usuario`; aquí leemos el estado de llamada que guarda el servidor.
+const llamadaDe = (s: { data: object }) => (s.data as { llamada?: unknown }).llamada;
+
 type Ok<T> = { ok: true; data: T };
 type Fallo = { ok: false; error: { code: string; message: string } };
 
@@ -426,8 +429,8 @@ describe("Salir de la llamada: se cierran las conexiones", () => {
     assert.equal(recibidos(beto.socket, "room:deleted").length, 1);
     assert.equal([...ana.socket.rooms].some((s) => s.startsWith("llamada:")), false);
     assert.equal([...beto.socket.rooms].some((s) => s.startsWith("llamada:")), false);
-    assert.equal(ana.socket.data.llamada, undefined, "ya no queda marcado como en llamada");
-    assert.equal(beto.socket.data.llamada, undefined);
+    assert.equal(llamadaDe(ana.socket), undefined, "ya no queda marcado como en llamada");
+    assert.equal(llamadaDe(beto.socket), undefined);
   });
 
   it("entrar y salir en cualquier orden deja la llamada consistente", async () => {
