@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { Server } from "socket.io";
-import type { DatosSocket, EventosCliente, EventosInternos, EventosServidor } from "./eventos";
+import type { DatosSocket, EventosCliente, EventosInternos, EventosServidor, IceServer } from "./eventos";
+import { esCanalDeLlamada, registrarEventosDeLlamada } from "./llamada.handlers";
 import { anunciarPresencia, registrarEventosDeSala, RepositorioSalas, ServidorApp } from "./salas.handlers";
 
 type Middleware = Parameters<ServidorApp["use"]>[0];
@@ -18,7 +19,7 @@ export const RECUPERACION_MS = 2 * 60 * 1000;
  */
 export function crearServidorSocket(
   httpServer: HttpServer,
-  opciones: { corsOrigins: string[]; autenticar: Middleware; repo: RepositorioSalas }
+  opciones: { corsOrigins: string[]; autenticar: Middleware; repo: RepositorioSalas; iceServers: IceServer[] }
 ): ServidorApp {
   const io = new Server<EventosCliente, EventosServidor, EventosInternos, DatosSocket>(httpServer, {
     cors: { origin: opciones.corsOrigins, methods: ["GET", "POST"] },
@@ -30,10 +31,13 @@ export function crearServidorSocket(
 
   io.on("connection", (socket) => {
     registrarEventosDeSala(io, socket, opciones.repo);
+    registrarEventosDeLlamada(io, socket, { iceServers: opciones.iceServers });
     // Sesión recuperada: ya está en sus salas; los demás vuelven a verlo como presente.
     if (socket.recovered) {
       for (const salaId of socket.rooms) {
-        if (salaId !== socket.id) void anunciarPresencia(io, salaId);
+        // TS-03 · La llamada no se recupera: el frontend vuelve a hacer room:join y luego rtc:join.
+        if (esCanalDeLlamada(salaId)) void socket.leave(salaId);
+        else if (salaId !== socket.id) void anunciarPresencia(io, salaId);
       }
     }
   });
