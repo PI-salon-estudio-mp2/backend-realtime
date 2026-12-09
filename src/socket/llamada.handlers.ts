@@ -49,6 +49,7 @@ export function peerDe(socket: ConDatos): Peer {
     avatar,
     camara: socket.data.llamada?.camara ?? false,
     microfono: socket.data.llamada?.microfono ?? false,
+    presentando: socket.data.llamada?.presentando ?? false,
   };
 }
 
@@ -148,7 +149,7 @@ export function registrarEventosDeLlamada(
         // conexión anterior y luego se trata como alguien nuevo.
         salirDeLlamada(socket);
 
-        socket.data.llamada = { roomId: id, ...estado };
+        socket.data.llamada = { roomId: id, ...estado, presentando: false };
         await socket.join(canal);
         const enLlamada = await io.in(canal).fetchSockets();
         socket.to(canal).emit("rtc:peer-joined", peerDe(socket));
@@ -203,7 +204,7 @@ export function registrarEventosDeLlamada(
     const estado = leerEstado(datos);
     if (!estado) return responder({ ok: false, error: ERRORES.estadoInvalido });
 
-    socket.data.llamada = { roomId: id, ...estado };
+    socket.data.llamada = { roomId: id, presentando: false, ...socket.data.llamada, ...estado };
     socket.to(canal).emit("media:state", { peerId: socket.id, uid: socket.data.usuario.uid, ...estado });
     return responder({ ok: true, data: estado });
   });
