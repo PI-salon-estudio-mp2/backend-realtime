@@ -133,7 +133,7 @@ describe("Entrar a la llamada (rtc:join)", () => {
 
     const beto = await enLlamada(BETO, SALA, false, true);
     assert.deepEqual(beto.peers, [
-      { peerId: ana.socket.id, uid: ANA.uid, username: "ana", avatar: "azul", camara: true, microfono: true },
+      { peerId: ana.socket.id, uid: ANA.uid, username: "ana", avatar: "azul", camara: true, microfono: true, presentando: false },
     ]);
   });
 
@@ -142,7 +142,7 @@ describe("Entrar a la llamada (rtc:join)", () => {
     const beto = await enLlamada(BETO, SALA, false, true);
 
     assert.deepEqual(recibidos(ana.socket, "rtc:peer-joined"), [
-      { peerId: beto.socket.id, uid: BETO.uid, username: "beto", avatar: "verde", camara: false, microfono: true },
+      { peerId: beto.socket.id, uid: BETO.uid, username: "beto", avatar: "verde", camara: false, microfono: true, presentando: false },
     ]);
     assert.equal(recibidos(beto.socket, "rtc:peer-joined").length, 0, "quien entra no se avisa a sí mismo");
   });

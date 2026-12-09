@@ -1,5 +1,6 @@
 /**
- * Contrato de eventos de Socket.IO (TS-02 y Sprint 3) y de la señalización WebRTC (TS-03, Sprint 4).
+ * Contrato de eventos de Socket.IO (TS-02 y Sprint 3), de la señalización WebRTC (TS-03, Sprint 4) y
+ * de los estados de cámara, micrófono y pantalla compartida (US-13 y US-14, Sprint 5).
  * El frontend usa estos mismos nombres y datos (frontend/docs/chat-tiempo-real.md y
  * frontend/docs/video-webrtc.md). La documentación completa está en docs/eventos-tiempo-real.md.
  * Todas las respuestas (ack) tienen la forma { ok: true, data } o { ok: false, error: { code, message } }.
@@ -66,12 +67,22 @@ export interface EstadoMedios {
 /**
  * TS-03 · Otro participante de la llamada. Se identifica por `peerId` (= socket.id), no por `uid`:
  * la misma cuenta puede estar en dos pestañas o dispositivos y cada uno es una conexión distinta.
+ * Sprint 5 · `presentando` (US-14): está compartiendo su pantalla. Así quien entra tarde recibe en el
+ * ack de `rtc:join` el estado completo de todos (cámara, micrófono y pantalla) desde el primer momento.
  */
 export interface Peer extends EstadoMedios {
   peerId: string;
   uid: string;
   username: string;
   avatar: string;
+  presentando: boolean;
+}
+
+/** Sprint 5 · US-14 · Aviso de que alguien empezó o dejó de presentar su pantalla. */
+export interface EstadoPantalla {
+  peerId: string;
+  uid: string;
+  presentando: boolean;
 }
 
 /** TS-03 · Un servidor STUN o TURN en el formato que entiende RTCPeerConnection. */
@@ -81,9 +92,10 @@ export interface IceServer {
   credential?: string;
 }
 
-/** TS-03 · En qué llamada está un socket y con qué cámara y micrófono. */
+/** TS-03 · En qué llamada está un socket, con qué cámara y micrófono y si presenta (Sprint 5). */
 export interface EstadoLlamada extends EstadoMedios {
   roomId: string;
+  presentando: boolean;
 }
 
 /** Lo que el cliente envía al servidor. */
@@ -104,8 +116,13 @@ export interface EventosCliente {
   "rtc:join": (datos: { roomId: string } & EstadoMedios, ack: Ack<{ peers: Peer[] }>) => void;
   /** TS-03 · Reenvía una oferta, una respuesta o un candidato ICE a otro participante. `signal` es opaco. */
   "rtc:signal": (datos: { roomId: string; to: string; signal: unknown }, ack: Ack<{ to: string }>) => void;
-  /** TS-03 · Avisa que se apagó o prendió la cámara o el micrófono. */
+  /** TS-03 · US-13 · Avisa que se apagó o prendió la cámara o el micrófono. */
   "media:state": (datos: { roomId: string } & EstadoMedios, ack: Ack<EstadoMedios>) => void;
+  /**
+   * Sprint 5 · US-14 · Empezar (`presentando: true`) o dejar (`false`) de presentar la pantalla.
+   * Solo una persona presenta a la vez por sala: si otra ya presenta responde `SCREEN_BUSY`.
+   */
+  "screen:state": (datos: { roomId: string; presentando: boolean }, ack: Ack<{ presentando: boolean }>) => void;
   /** TS-03 · Salir de la llamada (responde ok aunque no estuviera). */
   "rtc:leave": (datos: { roomId: string }, ack?: Ack<{ salaId: string }>) => void;
 }
@@ -120,8 +137,13 @@ export interface EventosServidor {
   "rtc:peer-joined": (peer: Peer) => void;
   /** TS-03 · Señalización de otro participante; solo la recibe el socket al que iba dirigida. */
   "rtc:signal": (datos: { from: string; signal: unknown }) => void;
-  /** TS-03 · Alguien apagó o prendió su cámara o micrófono. */
+  /** TS-03 · US-13 · Alguien apagó o prendió su cámara o micrófono. */
   "media:state": (datos: { peerId: string; uid: string } & EstadoMedios) => void;
+  /**
+   * Sprint 5 · US-14 · Alguien empezó o dejó de presentar. También llega `presentando: false` (antes de
+   * `rtc:peer-left`) si quien presentaba sale de la llamada, cambia de sala o se le cae la conexión.
+   */
+  "screen:state": (datos: EstadoPantalla) => void;
   /** TS-03 · Alguien salió, cerró la pestaña o se cayó: hay que cerrar su conexión. */
   "rtc:peer-left": (datos: { peerId: string; uid: string }) => void;
 }
