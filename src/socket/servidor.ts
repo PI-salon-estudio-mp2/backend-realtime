@@ -10,6 +10,15 @@ type Middleware = Parameters<ServidorApp["use"]>[0];
 export const RECUPERACION_MS = 2 * 60 * 1000;
 
 /**
+ * Sprint 5 · Latido de la conexión. El servidor manda un ping cada 25 s y espera la respuesta hasta
+ * 40 s (por defecto son 20 s). Así un corte corto de la red, o una pestaña en segundo plano mientras se
+ * presenta otra ventana, no tumba el socket: si se cayera, el frontend tendría que rehacer toda la
+ * llamada (rtc:join) y los demás verían salir y entrar a esa persona.
+ */
+export const PING_INTERVALO_MS = 25_000;
+export const PING_ESPERA_MS = 40_000;
+
+/**
  * Crea el servidor Socket.IO con su configuración. Lo usan src/index.ts (producción) y las pruebas.
  *
  * Reconexión: el cliente de Socket.IO reintenta solo (1 s, 2 s, … hasta 8 s) y, al volver,
@@ -24,6 +33,8 @@ export function crearServidorSocket(
   const io = new Server<EventosCliente, EventosServidor, EventosInternos, DatosSocket>(httpServer, {
     cors: { origin: opciones.corsOrigins, methods: ["GET", "POST"] },
     connectionStateRecovery: { maxDisconnectionDuration: RECUPERACION_MS, skipMiddlewares: false },
+    pingInterval: PING_INTERVALO_MS,
+    pingTimeout: PING_ESPERA_MS,
   });
 
   // Handshake: sin ID token válido no hay conexión (también al reconectar).

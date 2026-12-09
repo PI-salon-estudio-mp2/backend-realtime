@@ -11,8 +11,8 @@ import { normalizarId, responderCon } from "./utilidades";
 /**
  * TS-03 · Señalización WebRTC. El servidor NO toca el audio ni el video: solo reenvía los mensajes que
  * los navegadores necesitan para conectarse entre sí (ofertas, respuestas y candidatos ICE) y avisa
- * quién entra, quién sale y cómo tiene la cámara y el micrófono. Contrato: frontend/docs/video-webrtc.md
- * y docs/eventos-tiempo-real.md.
+ * quién entra, quién sale, cómo tiene la cámara y el micrófono y quién presenta su pantalla (Sprint 5).
+ * Contrato: docs/eventos-tiempo-real.md (secciones 6 y 7) y frontend/docs/video-webrtc.md.
  *
  * Cada sala tiene un canal de Socket.IO aparte, `llamada:<ID de la sala>`, con los sockets que están en
  * la llamada. Un socket puede estar en la sala (chat) sin estar en la llamada.
@@ -33,6 +33,7 @@ const ERRORES = {
   senalInvalida: { code: "VALIDATION_ERROR", message: "La señal de video no es válida." },
   senalGrande: { code: "VALIDATION_ERROR", message: "La señal de video es demasiado grande." },
   peerNoExiste: { code: "PEER_NOT_FOUND", message: "Esa persona ya no está en la llamada." },
+  pantallaInvalida: { code: "VALIDATION_ERROR", message: "Indica si empiezas o dejas de presentar tu pantalla." },
   servidor: { code: "SERVER_UNAVAILABLE", message: "No se pudo conectar el video. Inténtalo de nuevo." },
 } satisfies Record<string, ErrorSocket>;
 
@@ -56,6 +57,15 @@ export function peerDe(socket: ConDatos): Peer {
 function leerEstado(datos: unknown): EstadoMedios | null {
   const { camara, microfono } = (datos ?? {}) as Partial<EstadoMedios>;
   return typeof camara === "boolean" && typeof microfono === "boolean" ? { camara, microfono } : null;
+}
+
+/** US-14 · El texto de SCREEN_BUSY dice quién está presentando (mismo texto que muestra el frontend). */
+function pantallaOcupada(username: string): ErrorSocket {
+  const quien = username ? `@${username}` : "Otra persona";
+  return {
+    code: "SCREEN_BUSY",
+    message: `${quien} está presentando. Cuando termine, podrás compartir tu pantalla.`,
+  };
 }
 
 /** Cuántos bytes ocupa `signal` al viajar como JSON; null si no se puede medir. */
@@ -90,15 +100,21 @@ function enSerie<T>(canal: string, tarea: () => Promise<T>): Promise<T> {
 /**
  * Saca al socket de la llamada (de la de `salaId`, o de la que esté si no se indica) y avisa a los
  * demás con `rtc:peer-left` para que cierren esa conexión. Devuelve true si estaba en una llamada.
- * La usan rtc:leave, room:leave, el cambio de sala y la desconexión.
+ * La usan rtc:leave, room:leave, el cambio de sala, un nuevo rtc:join y la desconexión.
+ * US-14 · Si estaba presentando, antes avisa `screen:state { presentando: false }`: así la pantalla
+ * deja de ser el recuadro principal aunque quien presentaba se haya caído sin avisar.
  */
 export function salirDeLlamada(socket: SocketApp, salaId?: string): boolean {
   const canales = [...socket.rooms].filter(
     (sala) => esCanalDeLlamada(sala) && (salaId === undefined || sala === canalDeLlamada(salaId))
   );
+  const { uid } = socket.data.usuario;
   for (const canal of canales) {
     void socket.leave(canal);
-    socket.to(canal).emit("rtc:peer-left", { peerId: socket.id, uid: socket.data.usuario.uid });
+    if (socket.data.llamada?.presentando) {
+      socket.to(canal).emit("screen:state", { peerId: socket.id, uid, presentando: false });
+    }
+    socket.to(canal).emit("rtc:peer-left", { peerId: socket.id, uid });
   }
   if (canales.length > 0) delete socket.data.llamada;
   return canales.length > 0;
@@ -194,19 +210,63 @@ export function registrarEventosDeLlamada(
     }
   });
 
-  /** Cámara o micrófono encendido/apagado: se guarda y se avisa a los demás de la llamada. */
+  /**
+   * US-13 · Cámara o micrófono encendido/apagado: se guarda y se avisa a todos los demás de la llamada.
+   * Si el estado no cambió (doble clic, reintento) responde ok sin reenviar nada. Es síncrono: los
+   * cambios de un mismo socket se guardan y se reenvían en el orden en que llegan.
+   */
   socket.on("media:state", (datos, ack) => {
     const responder = responderCon<EstadoMedios>(ack);
     const id = normalizarId(datos?.roomId);
     if (!id) return responder({ ok: false, error: ERRORES.idInvalido });
     const canal = canalDeLlamada(id);
-    if (!socket.rooms.has(canal)) return responder({ ok: false, error: ERRORES.fueraDeSala });
+    const llamada = socket.data.llamada;
+    if (!socket.rooms.has(canal) || !llamada) return responder({ ok: false, error: ERRORES.fueraDeSala });
     const estado = leerEstado(datos);
     if (!estado) return responder({ ok: false, error: ERRORES.estadoInvalido });
 
-    socket.data.llamada = { roomId: id, presentando: false, ...socket.data.llamada, ...estado };
-    socket.to(canal).emit("media:state", { peerId: socket.id, uid: socket.data.usuario.uid, ...estado });
+    const cambio = llamada.camara !== estado.camara || llamada.microfono !== estado.microfono;
+    socket.data.llamada = { ...llamada, ...estado };
+    if (cambio) socket.to(canal).emit("media:state", { peerId: socket.id, uid: socket.data.usuario.uid, ...estado });
     return responder({ ok: true, data: estado });
+  });
+
+  /**
+   * US-14 · Empezar o dejar de presentar la pantalla. Una sola persona presenta por sala: si otra ya
+   * presenta, responde SCREEN_BUSY. Usa la misma cola que rtc:join, así que si dos lo piden a la vez,
+   * gana la primera. Repetir el estado actual responde ok sin avisar a nadie.
+   */
+  socket.on("screen:state", async (datos, ack) => {
+    const responder = responderCon<{ presentando: boolean }>(ack);
+    const id = normalizarId(datos?.roomId);
+    if (!id) return responder({ ok: false, error: ERRORES.idInvalido });
+    const canal = canalDeLlamada(id);
+    if (!socket.rooms.has(canal) || !socket.data.llamada) return responder({ ok: false, error: ERRORES.fueraDeSala });
+    const presentando = datos?.presentando;
+    if (typeof presentando !== "boolean") return responder({ ok: false, error: ERRORES.pantallaInvalida });
+
+    try {
+      const error = await enSerie(canal, async () => {
+        const llamada = socket.data.llamada;
+        // Salió de la llamada mientras esperaba su turno.
+        if (!llamada || !socket.rooms.has(canal)) return ERRORES.fueraDeSala;
+        if (llamada.presentando === presentando) return null;
+        if (presentando) {
+          const enLlamada = await io.in(canal).fetchSockets();
+          const otro = enLlamada.find((s) => s.id !== socket.id && s.data.llamada?.presentando);
+          if (otro) return pantallaOcupada(otro.data.usuario.username);
+          if (!socket.rooms.has(canal) || socket.data.llamada !== llamada) return ERRORES.fueraDeSala;
+        }
+        socket.data.llamada = { ...llamada, presentando };
+        socket.to(canal).emit("screen:state", { peerId: socket.id, uid: socket.data.usuario.uid, presentando });
+        return null;
+      });
+      if (error) return responder({ ok: false, error });
+      return responder({ ok: true, data: { presentando } });
+    } catch (error) {
+      console.error(`Error al cambiar la presentación en la sala ${id}:`, error);
+      return responder({ ok: false, error: ERRORES.servidor });
+    }
   });
 
   /** Salir de la llamada (sigue en la sala y en el chat). Responde ok aunque no estuviera. */

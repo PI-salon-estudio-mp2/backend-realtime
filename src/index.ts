@@ -18,11 +18,11 @@ app.get("/", (_req, res) => {
     eventos: {
       cliente: [
         "room:join", "room:leave", "message:send", "history:before", "room:closed",
-        "rtc:config", "rtc:join", "rtc:signal", "media:state", "rtc:leave",
+        "rtc:config", "rtc:join", "rtc:signal", "media:state", "screen:state", "rtc:leave",
       ],
       servidor: [
         "message:new", "presence:update", "room:deleted",
-        "rtc:peer-joined", "rtc:signal", "media:state", "rtc:peer-left",
+        "rtc:peer-joined", "rtc:signal", "media:state", "screen:state", "rtc:peer-left",
       ],
     },
   });
@@ -44,7 +44,7 @@ if (env.ice.turnUrls.length > 0 && (!env.ice.turnUsername || !env.ice.turnCreden
   console.warn("TURN_URLS está definido pero faltan TURN_USERNAME o TURN_CREDENTIAL: se ignora el TURN.");
 }
 
-crearServidorSocket(httpServer, {
+const io = crearServidorSocket(httpServer, {
   corsOrigins: env.corsOrigins,
   autenticar: autenticarSocket,
   repo: repositorioFirestore,
@@ -53,4 +53,18 @@ crearServidorSocket(httpServer, {
 
 httpServer.listen(env.port, () => {
   console.log(`backend-realtime escuchando en el puerto ${env.port}`);
+});
+
+// Un error inesperado en un evento no debe tumbar el proceso: si se cae, se cortan TODAS las llamadas
+// de todas las salas. Se registra para revisarlo en los logs de Render.
+process.on("unhandledRejection", (motivo) => {
+  console.error("Promesa rechazada sin manejar:", motivo);
+});
+
+// Render envía SIGTERM al publicar una versión nueva: se cierran los sockets de forma ordenada para que
+// cada navegador reconecte solo (y vuelva a su sala y a su llamada) contra la versión nueva.
+process.on("SIGTERM", () => {
+  console.log("SIGTERM: cerrando el servidor de tiempo real…");
+  io.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10_000).unref();
 });
