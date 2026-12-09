@@ -2,7 +2,7 @@
 
 Servidor de tiempo real del **Salón de Estudio Colaborativo en Tiempo Real** (Mini-proyecto 2). Usa Socket.IO para el chat, la presencia en las salas y la **señalización WebRTC** del video (TS-03).
 
-**Estado actual (Sprint 4):**
+**Estado actual (Sprint 5):**
 - Handshake autenticado: solo acepta conexiones con un ID token de Firebase válido (TS-02).
 - Unirse a una sala validando su ID (error si no existe).
 - Mensajes de texto que llegan solo a la misma sala y se guardan en Firestore desde el servidor.
@@ -12,6 +12,8 @@ Servidor de tiempo real del **Salón de Estudio Colaborativo en Tiempo Real** (M
 - Presencia: quién está conectado en cada sala.
 - **Señalización WebRTC (TS-03):** el servidor reenvía ofertas, respuestas y candidatos ICE solo entre quienes están en la llamada de la misma sala, avisa quién entra y quién sale, sincroniza el estado de cámara y micrófono y cierra las conexiones al salir (`rtc:*` y `media:state`). El audio y el video **no** pasan por el servidor: viajan P2P entre navegadores (o por el TURN).
 - **STUN/TURN por variables de entorno:** el navegador los pide con `rtc:config`; las credenciales nunca están en el código.
+- **Cámara, micrófono y pantalla compartida (Sprint 5 · US-13 · US-14):** el servidor avisa a todos cuando alguien cambia su cámara o micrófono (`media:state`) o empieza y deja de presentar (`screen:state`); solo una persona presenta a la vez por sala (`SCREEN_BUSY`); quien entra tarde recibe el estado de todos en el ack de `rtc:join`; si quien presenta se cae, todos lo dejan de ver presentando.
+- **Sesión estable:** latido de 25 s con 40 s de espera (un corte corto de red no tumba la llamada) y prueba de una sesión de 4 personas durante 10 minutos (`npm run prueba:sesion`).
 
 📄 **Documentación de todos los eventos:** [docs/eventos-tiempo-real.md](docs/eventos-tiempo-real.md)
 
@@ -36,12 +38,13 @@ src/
 │   ├── auth.ts            Handshake: verifica el ID token y carga el perfil
 │   ├── servidor.ts        Crea Socket.IO (CORS, reconexión) y registra los eventos
 │   ├── salas.handlers.ts  room:join, room:leave, message:send, history:before, room:closed y presencia
-│   ├── llamada.handlers.ts  Señalización WebRTC: rtc:config, rtc:join, rtc:signal, media:state, rtc:leave
+│   ├── llamada.handlers.ts  Señalización WebRTC: rtc:config, rtc:join, rtc:signal, media:state, screen:state, rtc:leave
 │   ├── ice.ts             Arma los iceServers (STUN/TURN) con las variables de entorno
 │   └── utilidades.ts      Validación del ID de sala y respuesta (ack) compartidas
 ├── repositories/    Acceso a Firestore (salas, mensajes e historial por páginas)
 └── index.ts         Express (/health) + Socket.IO sobre el mismo puerto
 tests/               Pruebas de los eventos con un Socket.IO y un Firestore en memoria (npm test)
+scripts/             sesion-4-personas.ts: sesión de 4 clientes reales de Socket.IO durante 10 minutos
 docs/                Documentación de los eventos
 ```
 
@@ -68,7 +71,15 @@ Copia `.env.example` a `.env`. Las credenciales de Firebase son las **mismas** d
 npm install
 npm run dev                  # desarrollo
 npm run build && npm start   # producción
-npm test                     # pruebas del chat y de la señalización WebRTC (no necesitan Firebase ni internet)
+npm test                     # pruebas del chat, la señalización WebRTC y los estados de cámara, micrófono y pantalla (no necesitan Firebase ni internet)
+npm run prueba:sesion        # sesión de 4 personas durante 10 minutos con Socket.IO real (DURACION_MIN=1 para una corta)
+```
+
+La prueba de sesión también se puede correr contra producción (ver [docs/prueba-sesion-4-personas.md](docs/prueba-sesion-4-personas.md)):
+
+```bash
+REALTIME_URL=https://backend-realtime-s7sh.onrender.com ROOM_ID=<ID de una sala de prueba> \
+  TOKENS=<token1>,<token2>,<token3>,<token4> npm run prueba:sesion
 ```
 
 Con Docker:
@@ -112,6 +123,7 @@ El detalle completo (datos, respuestas, errores y quién recibe cada evento) est
 | `rtc:join` | cliente → servidor | Entrar a la llamada de la sala; devuelve los demás participantes (`peers`) |
 | `rtc:signal` | cliente ↔ servidor | Reenviar una oferta, respuesta o candidato ICE a otro participante |
 | `media:state` | cliente ↔ servidor | Cámara o micrófono encendido/apagado, para todos los de la llamada |
+| `screen:state` | cliente ↔ servidor | Empezar o dejar de presentar la pantalla (una persona a la vez; `SCREEN_BUSY` si otra ya presenta) |
 | `rtc:leave` | cliente → servidor | Salir de la llamada (sigue en el chat) |
 | `rtc:peer-joined` | servidor → llamada | Alguien entró; los demás esperan su oferta |
 | `rtc:peer-left` | servidor → llamada | Alguien salió o se cayó; hay que cerrar su conexión |

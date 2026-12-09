@@ -236,6 +236,11 @@ Peer = { peerId, uid, username, avatar, camara, microfono, presentando } // ack 
    como alguien nuevo con `presentando: false`. Si el frontend seguía compartiendo, vuelve a enviar
    `screen:state { presentando: true }` después del ack; si recibe `SCREEN_BUSY`, deja de compartir y lo explica.
 7. **Quien está solo en el chat** (no hizo `rtc:join`) no puede presentar: responde `NOT_IN_ROOM`.
+8. **Latido de la conexión.** El servidor manda un ping cada 25 s y espera la respuesta hasta 40 s (Socket.IO trae 20 s).
+   Un corte corto de la red, o la pestaña en segundo plano mientras se presenta otra ventana, no tumba el socket ni la
+   llamada. Si se cierra la pestaña, los demás se enteran al instante (el navegador cierra el socket).
+
+La prueba de una sesión de 4 personas durante 10 minutos está en [prueba-sesion-4-personas.md](prueba-sesion-4-personas.md).
 
 ### 7.5 Secuencias
 
